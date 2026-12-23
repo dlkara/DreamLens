@@ -16,7 +16,7 @@ from dateutil.relativedelta import relativedelta
 
 # --- Django ---
 from django.conf import settings
-from django.http import JsonResponse, HttpResponse, Http404
+from django.http import JsonResponse, HttpResponse
 from django.shortcuts import render, redirect, resolve_url
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout, get_user_model
@@ -28,6 +28,7 @@ from django.db.models import Count
 # --- 로컬 앱 ---
 from .models import Interpretation, Diary
 from .forms import DiaryForm
+from .ai_limits import check_ai_limit
 
 User = get_user_model()
 
@@ -49,9 +50,9 @@ def index(request):
 
 
 def custom_404(request, exception):
-    # 정적 파일 요청은 완전히 예외 처리
+    # 정적 파일 요청에는 안내 스크립트 없이 404만 반환 (여기서 예외를 던지면 500이 된다)
     if request.path.startswith('/static/') or request.path.startswith('/media/'):
-        raise Http404()  # 반드시 예외 발생시켜야 정적 핸들러가 작동함
+        return HttpResponse(status=404)
 
     html = """
         <script>
@@ -151,14 +152,23 @@ def generate_llm_response(user_dream, retrieved_data, categories_data):
                 {"role": "user", "content": prompt}
             ],
             temperature=0.7,
+            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
         )
         return response.choices[0].message.content
     except Exception as e:
         return f"AI 답변 생성 중 오류가 발생했습니다: {e}"
 
 
+def ai_limit_response(request, template, context, retry_after):
+    """AI 호출 한도를 넘었을 때의 안내 화면"""
+    context['error'] = "AI 이용 한도를 초과했습니다. 잠시 후 다시 시도해주세요."
+    response = render(request, template, context, status=429)
+    response['Retry-After'] = str(retry_after)
+    return response
+
+
 def dream_interpreter(request):
-    context = {}
+    context = {'max_length': settings.AI_DREAM_MAX_LENGTH}
 
     # GET 요청
     if request.method == "GET":
@@ -169,11 +179,21 @@ def dream_interpreter(request):
 
     # POST 요청 (해몽하기 버튼 눌렀을 시)
     elif request.method == "POST":
-        dream = request.POST['input_text'].strip()
+        # 브라우저는 줄바꿈을 \r\n으로 보내므로, 화면의 글자 수와 맞도록 \n으로 통일
+        dream = request.POST.get('input_text', '').replace('\r\n', '\n').strip()
         context['dream'] = dream
+
+        if len(dream) > settings.AI_DREAM_MAX_LENGTH:
+            context['error'] = f"꿈 내용은 {settings.AI_DREAM_MAX_LENGTH}자 이내로 입력해주세요."
+            return render(request, 'interpret.html', context, status=400)
+
         request.session['saved_dream'] = dream
 
         if dream and faiss_index is not None:
+            retry_after = check_ai_limit(request)
+            if retry_after:
+                return ai_limit_response(request, 'interpret.html', context, retry_after)
+
             # 1. 사용자 꿈 임베딩 및 Faiss 검색
             query_vector = get_embedding(dream)
             k = 5
@@ -323,12 +343,13 @@ def generate_interpretation(keywords):
             {"role": "user", "content": prompt}
         ],
         temperature=0.7,
+        max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
     )
     return response.choices[0].message.content
 
 
 def dream_combiner(request):
-    context = {"loading": False}
+    context = {"loading": False, "max_length": settings.AI_KEYWORD_MAX_LENGTH}
 
     if request.method == "POST":
         kw1 = request.POST.get("kw1", "").strip()
@@ -339,7 +360,15 @@ def dream_combiner(request):
 
         context.update({"kw1": kw1, "kw2": kw2, "kw3": kw3})
 
+        if any(len(k) > settings.AI_KEYWORD_MAX_LENGTH for k in keywords):
+            context["error"] = f"키워드는 {settings.AI_KEYWORD_MAX_LENGTH}자 이내로 입력해주세요."
+            return render(request, "combine.html", context, status=400)
+
         if 1 <= len(keywords) <= 3:
+            retry_after = check_ai_limit(request)
+            if retry_after:
+                return ai_limit_response(request, "combine.html", context, retry_after)
+
             context["loading"] = True
 
             result = generate_interpretation(keywords)
@@ -503,6 +532,21 @@ def diary_detail(request, pk):
         })
 
 
+def get_own_interpretation(request):
+    """POST로 받은 interpret_pk의 해몽을 반환한다. 본인의 해몽이 아니면 None"""
+    try:
+        return Interpretation.objects.get(pk=request.POST.get('interpret_pk'), user=request.user)
+    except (Interpretation.DoesNotExist, ValueError):
+        return None
+
+
+def interpretation_not_found(request):
+    # 다른 사람의 해몽인지, 없는 해몽인지 구분해서 알려주지 않는다.
+    return render(request, 'diary-access-limit.html', {
+        'error_message': "존재하지 않는 해몽입니다.",
+    }, status=404)
+
+
 @login_required
 def diary_write(request):
     if request.method == "GET":
@@ -513,26 +557,38 @@ def diary_write(request):
         # })
 
     elif request.method == "POST":
+        interpretation = get_own_interpretation(request)
+        if interpretation is None:
+            return interpretation_not_found(request)
+
         context = {}
-        context['interpretation'] = Interpretation.objects.get(pk=request.POST['interpret_pk'])
+        context['interpretation'] = interpretation
         context['form'] = DiaryForm()
 
         return render(request, "diary-write.html", context)
 
 
+@login_required
 def diary_writeOk(request):
-    if request.method == 'POST':
-        context = {}
-        form = DiaryForm(request.POST)
-        if form.is_valid():
-            diary = form.save(commit=False)
-            diary.user = request.user
-            diary.interpretation = Interpretation.objects.get(pk=request.POST['interpret_pk'])
-            diary.save()
+    if request.method != 'POST':
+        return render(request, "inaccessible.html")
 
-            context['pk'] = diary.pk
-            # print(context, diary.pk)
-            return render(request, 'diary-writeOk.html', context)
+    interpretation = get_own_interpretation(request)
+    if interpretation is None:
+        return interpretation_not_found(request)
+
+    form = DiaryForm(request.POST)
+    if not form.is_valid():
+        return render(request, 'diary-write.html', {
+            'interpretation': interpretation,
+            'form': form,
+        })
+
+    diary = form.save(commit=False)
+    diary.user = request.user
+    diary.interpretation = interpretation
+    diary.save()
+    return render(request, 'diary-writeOk.html', {'pk': diary.pk})
 
 
 @login_required
@@ -576,16 +632,19 @@ def diary_updateOk(request, pk):
     return render(request, 'diary-updateOk.html', {'pk': pk})
 
 
+@login_required
 def diary_delete(request):
-    if request.method == "POST":
-        try:
-            pk = request.POST['pk']
-            diary = Diary.objects.get(pk=pk)
-            deleted_count, _ = diary.delete()  # DELETE => Tuple[int, dict[str, int]]
-            # (deleted_count, deleted_dict)
-            # (삭제된 개체수, 모델별 삭제수)
-        except Diary.DoesNotExist:
-            deleted_count = 0
+    if request.method != "POST":
+        return render(request, "inaccessible.html")
+
+    try:
+        # 본인의 일기만 삭제할 수 있다.
+        diary = Diary.objects.get(pk=request.POST.get('pk'), user=request.user)
+        deleted_count, _ = diary.delete()  # DELETE => Tuple[int, dict[str, int]]
+        # (deleted_count, deleted_dict)
+        # (삭제된 개체수, 모델별 삭제수)
+    except (Diary.DoesNotExist, ValueError):
+        deleted_count = 0
     return render(request, 'diary-delete.html', {'result': deleted_count})
 
 

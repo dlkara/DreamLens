@@ -113,15 +113,24 @@ python manage.py migrate
 python manage.py runserver
 ```
 
-환경변수 예시:
+환경변수는 `.env.example`을 `.env`로 복사해 설정합니다. `DJANGO_SECRET_KEY`가 없으면 서버가 시작되지 않으며, 로컬 개발에서는 `DJANGO_DEBUG=True`를 지정합니다.
 
 ```env
+DJANGO_SECRET_KEY=
+DJANGO_DEBUG=
+TRUSTED_PROXY_COUNT=0
 DB_NAME=
 DB_USER=
 DB_PASSWORD=
 DB_HOST=
 DB_PORT=
 OPENAI_API_KEY=
+```
+
+테스트 실행 (MySQL과 OpenAI 키 없이 실행됩니다):
+
+```bash
+python manage.py test --settings=dreamlens_project.test_settings
 ```
 
 ## Team

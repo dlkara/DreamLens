@@ -21,13 +21,13 @@
             <form method="post" id="dream-form" class="dream-form">
                 {% csrf_token %}
                 <div class="form-group">
-                    <input type="text" name="kw1" placeholder="키워드 1" value="{{ kw1|default:'' }}" class="form-input">
+                    <input type="text" name="kw1" placeholder="키워드 1" value="{{ kw1|default:'' }}" maxlength="{{ max_length }}" class="form-input">
                 </div>
                 <div class="form-group">
-                    <input type="text" name="kw2" placeholder="키워드 2" value="{{ kw2|default:'' }}" class="form-input">
+                    <input type="text" name="kw2" placeholder="키워드 2" value="{{ kw2|default:'' }}" maxlength="{{ max_length }}" class="form-input">
                 </div>
                 <div class="form-group">
-                    <input type="text" name="kw3" placeholder="키워드 3" value="{{ kw3|default:'' }}" class="form-input">
+                    <input type="text" name="kw3" placeholder="키워드 3" value="{{ kw3|default:'' }}" maxlength="{{ max_length }}" class="form-input">
                 </div>
                 <div class="action-buttons">
                     <button type="submit" id="combine-btn" class="btn btn-primary btn-large" {% if loading %}disabled{% endif %}>
@@ -35,6 +35,13 @@
                     </button>
                 </div>
             </form>
+
+            {% if error %}
+            <div class="error-message">
+                <span class="error-icon">❌</span>
+                <span class="error-text">{{ error }}</span>
+            </div>
+            {% endif %}
 
             {% if loading %}
             <div id="loading-message" class="loading-box">

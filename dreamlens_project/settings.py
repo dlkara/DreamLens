@@ -10,20 +10,32 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# .env 값을 아래 설정에서 사용하므로 가장 먼저 불러온다.
+load_dotenv()
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-!7uca^+ztqa8p7$g5e)9-t^had#i=ct)3_v+)86dm(96j&65&b'
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "환경변수 DJANGO_SECRET_KEY가 없습니다. .env.example을 참고해 .env에 추가하세요."
+    )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# 값을 지정하지 않으면 안전하게 꺼진 상태로 동작한다. 로컬 개발 시 .env에 DJANGO_DEBUG=True 추가
+DEBUG = os.getenv('DJANGO_DEBUG', '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 ALLOWED_HOSTS = ['127.0.0.1', 'localhost']
 
@@ -78,10 +90,6 @@ WSGI_APPLICATION = 'dreamlens_project.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
-import os
-from dotenv import load_dotenv
-load_dotenv()
-
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -149,8 +157,34 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
 # Get the API key in .env file
-load_dotenv(dotenv_path=BASE_DIR / '.env')
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+
+# ------------------------------
+# AI 호출 제한 (OpenAI 비용 남용 방지)
+# ------------------------------
+AI_DREAM_MAX_LENGTH = 2000   # 꿈 해몽 입력 최대 글자 수
+AI_KEYWORD_MAX_LENGTH = 30   # 꿈 조합기 키워드 1개당 최대 글자 수
+AI_MAX_OUTPUT_TOKENS = 2000  # AI 답변 1회당 최대 토큰 수
+
+# 해몽과 조합기를 합산한 횟수. 비로그인은 IP, 로그인은 계정 기준
+AI_RATE_LIMITS = {
+    'anonymous': {'hour': 10, 'day': 20},
+    'user': {'hour': 20, 'day': 50},
+}
+AI_GLOBAL_DAILY_LIMIT = 500  # 서비스 전체의 하루 최대 횟수
+
+# 앱 앞에 있는 신뢰할 수 있는 프록시(nginx, 로드밸런서 등)의 개수.
+# 0이면 위조 가능한 X-Forwarded-For 헤더를 무시하고 접속 IP를 그대로 사용한다.
+TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT') or 0)
+
+# 호출 횟수를 저장하는 캐시. 로컬 메모리는 프로세스마다 따로 집계되므로
+# 워커를 여러 개 띄우는 환경에서는 Redis 같은 공유 캐시로 바꿔야 한다.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'OPTIONS': {'MAX_ENTRIES': 10000},
+    }
+}
 
 AUTH_USER_MODEL = 'dreamlens_core.User'
 
