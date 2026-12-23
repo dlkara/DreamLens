@@ -69,6 +69,12 @@
     color: inherit;
 }
 
+/* 로그아웃 버튼을 다른 메뉴 링크와 같은 모양으로 표시 */
+.side-panel form .btn {
+    box-sizing: border-box;
+    font-family: inherit;
+}
+
 /* 본문이 헤더와 겹치지 않도록 여백 추가 */
 body {
     padding-top: 60px; /* header-bar의 높이만큼 밀어줌 */

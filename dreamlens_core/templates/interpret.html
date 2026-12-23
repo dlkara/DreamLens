@@ -170,6 +170,8 @@
     {% include 'footer.html' %}
 
     <script src="{% static 'js/header.js' %}"></script>
+    {{ interpretation_result|default:""|json_script:"interpretationData" }}
+    {{ keywords_result|default:""|json_script:"keywordsData" }}
     <script>
         // 폼 제출 시 로딩 스피너 표시
         document.getElementById('dreamForm').addEventListener('submit', function () {
@@ -177,8 +179,8 @@
         });
 
         function openShareModal() {
-            const interpretation = '{{ interpretation_result }}';
-            const keywords = '{{ keywords_result }}';
+            const interpretation = JSON.parse(document.getElementById('interpretationData').textContent);
+            const keywords = JSON.parse(document.getElementById('keywordsData').textContent);
 
             const fullText = `🔮 DreamLens AI 꿈 해몽 결과 🔮\n\n🌙 상세 해몽\n${interpretation}\n\n🔑 꿈의 핵심 키워드\n${keywords}\n\n어젯밤 꾼 그 꿈, DreamLens에서 진짜 의미를 찾아보세요!\nhttps://www.dreamlens.com`;
 

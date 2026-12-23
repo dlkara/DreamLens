@@ -173,6 +173,13 @@ AI_RATE_LIMITS = {
 }
 AI_GLOBAL_DAILY_LIMIT = 500  # 서비스 전체의 하루 최대 횟수
 
+# ------------------------------
+# 로그인 시도 제한 (실패한 시도만 집계)
+# ------------------------------
+LOGIN_LIMIT_WINDOW = 15 * 60    # 집계 시간(초)
+LOGIN_MAX_FAILURES = 5          # 같은 IP에서 한 계정에 대한 최대 실패 횟수
+LOGIN_MAX_FAILURES_PER_IP = 30  # 같은 IP에서 모든 계정을 합친 최대 실패 횟수
+
 # 앱 앞에 있는 신뢰할 수 있는 프록시(nginx, 로드밸런서 등)의 개수.
 # 0이면 위조 가능한 X-Forwarded-For 헤더를 무시하고 접속 IP를 그대로 사용한다.
 TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT') or 0)
@@ -203,7 +210,7 @@ AUTHENTICATION_BACKENDS = [
     'social_core.backends.google.GoogleOAuth2',
     'social_core.backends.naver.NaverOAuth2',
     'social_core.backends.kakao.KakaoOAuth2',
-    'django.contrib.auth.backends.ModelBackend',
+    'dreamlens_core.backends.RateLimitedModelBackend',
 ]
 
 MIDDLEWARE += [
