@@ -20,7 +20,10 @@
         <p>안녕하세요!</p>
         <h3>{{ user.nickname|default:user.username }} 님</h3>
         <a href="{% url 'mypage' %}" class="btn">내 정보 수정</a>
-        <a href="{% url 'logout' %}" class="btn">로그아웃</a>
+        <form action="{% url 'logout' %}" method="post">
+            {% csrf_token %}
+            <button type="submit" class="btn">로그아웃</button>
+        </form>
     {% else %}
         <p>만나서 반갑습니다!</p>
         <a href="{% url 'login' %}" class="btn">로그인</a>

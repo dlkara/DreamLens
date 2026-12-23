@@ -8,9 +8,10 @@ from django.conf import settings
 from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from . import views
-from .ai_limits import _client_ip
+from .rate_limits import _client_ip
 from .models import Diary, DreamType, Emotion, Interpretation, User
 
 ANSWER = "[분류시작]분류[해몽시작]해몽 결과[키워드추출]돈, 집, 물[요약시작]요약"
@@ -32,7 +33,7 @@ class DiaryAccessTests(TestCase):
         )
 
     def login(self, user):
-        self.client.force_login(user, backend='django.contrib.auth.backends.ModelBackend')
+        self.client.force_login(user, backend='dreamlens_core.backends.RateLimitedModelBackend')
 
     def write_data(self, **changes):
         return {
@@ -117,7 +118,7 @@ class AiLimitTests(TestCase):
         self.addCleanup(cache.clear)
 
         # 시간 경계에서 테스트가 흔들리지 않도록 시각을 고정한다.
-        self.time = mock.patch('dreamlens_core.ai_limits.time.time', return_value=1_800_000_000).start()
+        self.time = mock.patch('dreamlens_core.rate_limits.time.time', return_value=1_800_000_000).start()
         self.openai = mock.patch.object(views, 'openai').start()
         index = mock.Mock()
         index.search.return_value = ([[0.0]], [[0]])
@@ -188,7 +189,7 @@ class AiLimitTests(TestCase):
 
     def test_logged_in_user_is_limited_across_ips(self):
         user = User.objects.create_user('u', password='pw', nickname='u')
-        self.client.force_login(user, backend='django.contrib.auth.backends.ModelBackend')
+        self.client.force_login(user, backend='dreamlens_core.backends.RateLimitedModelBackend')
         codes = [self.combine('용', REMOTE_ADDR=f'203.0.113.{n}').status_code for n in range(4)]
         self.assertEqual(codes, [200, 200, 200, 429])
 
@@ -196,6 +197,207 @@ class AiLimitTests(TestCase):
     def test_global_limit_covers_all_clients(self):
         codes = [self.combine('용', REMOTE_ADDR=f'203.0.113.{n}').status_code for n in range(3)]
         self.assertEqual(codes, [200, 200, 429])
+
+
+PASSWORD = 'dream-Pass-91'
+
+
+class ScriptInjectionTests(TestCase):
+    payload = '</script><script>alert(1)</script>'
+
+    def setUp(self):
+        user = User.objects.create_user('writer', password='pw', nickname='w')
+        interpretation = Interpretation.objects.create(
+            user=user, input_text='</script><b>', result='r', keywords=self.payload,
+        )
+        Diary.objects.create(
+            user=user, interpretation=interpretation,
+            emotion=Emotion.objects.create(icon='😀', name=self.payload),
+            dream_type=DreamType.objects.create(type='good'),
+        )
+        self.client.force_login(user, backend='dreamlens_core.backends.RateLimitedModelBackend')
+        self.month = timezone.localdate().strftime('%Y%m')
+
+    def test_report_escapes_keywords_and_emotions(self):
+        response = self.client.get(reverse('report', args=[self.month]))
+        self.assertNotContains(response, self.payload)
+        self.assertContains(response, 'id="keywordsData"')
+
+    def test_diary_list_escapes_dream_text(self):
+        response = self.client.get(reverse('diary_list', args=[self.month]))
+        self.assertNotContains(response, '</script><b>')
+        self.assertContains(response, 'id="entriesByDayData"')
+
+    def test_share_text_is_not_embedded_in_script(self):
+        cache.clear()
+        answer = '[분류시작]a[해몽시작]첫 줄\n둘째 줄\\[키워드추출];alert(1)//[요약시작]c'
+        index = mock.Mock()
+        index.search.return_value = ([[0.0]], [[0]])
+        with (
+            mock.patch.object(views, 'faiss_index', index),
+            mock.patch.object(views, 'metadata', [{}]),
+            mock.patch.object(views, 'get_embedding'),
+            mock.patch.object(views, 'generate_llm_response', return_value=answer),
+        ):
+            response = self.client.post(reverse('dream_interpreter'), {'input_text': '꿈'})
+        self.assertNotContains(response, "'첫 줄")
+        self.assertContains(response, r'"\uccab \uc904\n\ub458\uc9f8 \uc904\\"')
+
+
+class RegisterTests(TestCase):
+    def register(self, **changes):
+        data = {'username': 'dreamer', 'password': PASSWORD, 'password2': PASSWORD, 'nickname': '닉', **changes}
+        return self.client.post(reverse('register_user'), data)
+
+    def test_valid_registration(self):
+        response = self.register(birth='2000-01-02', gender='여자')
+        self.assertRedirects(response, reverse('login'))
+        user = User.objects.get(username='dreamer')
+        self.assertTrue(user.check_password(PASSWORD))
+        self.assertEqual((user.nickname, str(user.birth), user.gender), ('닉', '2000-01-02', '여자'))
+
+    def test_invalid_input_creates_no_account(self):
+        User.objects.create_user('taken', password=PASSWORD, nickname='t')
+        cases = {
+            'password': [{'password': p, 'password2': p} for p in ('1', '12345678', 'password', 'dreamer1')],
+            'password2': [{'password2': 'different'}],
+            'username': [{'username': u} for u in ('abc', 'bad <x>', 'taken', '')],
+            'nickname': [{'nickname': ''}, {'nickname': 'n' * 51}],
+            'birth': [{'birth': 'xx'}],
+            'gender': [{'gender': '<b>'}],
+        }
+        for field, changes_list in cases.items():
+            for changes in changes_list:
+                with self.subTest(changes=changes):
+                    response = self.register(**changes)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(field, response.context['form'].errors)
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_login_after_registration_goes_to_main(self):
+        referer = 'http://testserver' + reverse('register_user')
+        response = self.client.get(reverse('login'), HTTP_REFERER=referer)
+        self.assertEqual(response.context['next'], reverse('index'))
+
+
+class MyPageTests(TestCase):
+    new = 'other-Pass-82'
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = User.objects.create_user('member', password=PASSWORD, nickname='전')
+        self.login()
+
+    def login(self):
+        self.client.force_login(self.user, backend='dreamlens_core.backends.RateLimitedModelBackend')
+
+    def save(self, **data):
+        response = self.client.post(reverse('mypage'), {'nickname': '후', **data})
+        self.user.refresh_from_db()
+        return response
+
+    def test_profile_can_change_without_password(self):
+        self.assertRedirects(self.save(birth='2000-01-02'), reverse('mypage'))
+        self.assertEqual((self.user.nickname, str(self.user.birth)), ('후', '2000-01-02'))
+        self.assertTrue(self.user.check_password(PASSWORD))
+
+    def test_password_change_needs_current_password(self):
+        for current in ('', 'wrong'):
+            with self.subTest(current=current):
+                response = self.save(current_password=current, password=self.new, password2=self.new)
+                self.assertIn('current_password', response.context['form'].errors)
+                self.assertTrue(self.user.check_password(PASSWORD))
+                self.assertEqual(self.user.nickname, '전')
+
+    def test_weak_or_mismatched_password_is_rejected(self):
+        for field, a, b in (('password', '1', '1'), ('password2', self.new, 'x'), ('password2', '', 'x')):
+            with self.subTest(a=a, b=b):
+                response = self.save(current_password=PASSWORD, password=a, password2=b)
+                self.assertIn(field, response.context['form'].errors)
+                self.assertTrue(self.user.check_password(PASSWORD))
+
+    def test_password_change_keeps_only_current_session(self):
+        other = self.client_class()
+        other.force_login(self.user, backend='dreamlens_core.backends.RateLimitedModelBackend')
+        response = self.save(current_password=PASSWORD, password=self.new, password2=self.new)
+        self.assertRedirects(response, reverse('mypage'))
+        self.assertTrue(self.user.check_password(self.new))
+        self.assertEqual(other.get(reverse('mypage')).status_code, 302)
+
+    def test_social_user_can_set_first_password(self):
+        self.user.set_unusable_password()
+        self.user.save()
+        self.login()
+        self.assertNotContains(self.client.get(reverse('mypage')), 'current_password')
+        self.save(password=self.new, password2=self.new)
+        self.assertTrue(self.user.check_password(self.new))
+
+    @override_settings(LOGIN_MAX_FAILURES=2)
+    def test_current_password_guessing_is_limited(self):
+        for _ in range(2):
+            self.save(current_password='wrong', password=self.new, password2=self.new)
+        response = self.save(current_password=PASSWORD, password=self.new, password2=self.new)
+        self.assertContains(response, '여러 번 틀렸습니다')
+        self.assertTrue(self.user.check_password(PASSWORD))
+
+
+@override_settings(LOGIN_MAX_FAILURES=3, LOGIN_MAX_FAILURES_PER_IP=5)
+class LoginTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_superuser('admin1', password=PASSWORD, nickname='a')
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.time = mock.patch('dreamlens_core.rate_limits.time.time', return_value=1_800_000_000).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def login(self, username='admin1', password='wrong', url='login', **extra):
+        return self.client.post(reverse(url), {'username': username, 'password': password}, **extra)
+
+    def test_repeated_failures_are_blocked_until_window_ends(self):
+        self.assertEqual([self.login().status_code for _ in range(4)], [200, 200, 200, 429])
+        response = self.login(password=PASSWORD)
+        self.assertContains(response, '로그인 시도가 너무 많습니다', status_code=429)
+        self.assertGreater(int(response['Retry-After']), 0)
+        self.time.return_value += settings.LOGIN_LIMIT_WINDOW
+        self.assertEqual(self.login(password=PASSWORD).status_code, 302)
+
+    def test_other_ip_can_still_log_in(self):
+        for _ in range(4):
+            self.login()
+        self.assertEqual(self.login(password=PASSWORD, REMOTE_ADDR='203.0.113.9').status_code, 302)
+
+    def test_username_case_does_not_bypass_limit(self):
+        codes = [self.login(username=u).status_code for u in ('admin1', 'ADMIN1', 'Admin1', 'aDMIN1')]
+        self.assertEqual(codes[-1], 429)
+
+    def test_many_accounts_from_one_ip_are_blocked(self):
+        codes = [self.login(username=f'user{n}').status_code for n in range(6)]
+        self.assertEqual(codes, [200] * 5 + [429])
+
+    def test_success_does_not_count_as_failure(self):
+        for _ in range(8):
+            self.assertEqual(self.login(password=PASSWORD).status_code, 302)
+        for _ in range(2):
+            self.login()
+        self.login(password=PASSWORD)
+        self.assertEqual([self.login().status_code for _ in range(2)], [200, 200])
+
+    def test_admin_login_is_limited_too(self):
+        for _ in range(3):
+            self.login(url='admin:login')
+        self.assertEqual(self.login(password=PASSWORD, url='admin:login').status_code, 200)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_logout_needs_post(self):
+        self.login(password=PASSWORD)
+        self.assertEqual(self.client.get(reverse('logout')).status_code, 405)
+        self.assertIn('_auth_user_id', self.client.session)
+        self.assertRedirects(self.client.post(reverse('logout')), '/')
+        self.assertNotIn('_auth_user_id', self.client.session)
 
 
 class ClientIpTests(SimpleTestCase):

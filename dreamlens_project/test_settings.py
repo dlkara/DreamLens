@@ -19,3 +19,6 @@ DATABASES = {
 # 현재 마이그레이션에 Diary 등 일부 모델이 빠져 있어 모델 정의로 테이블을 만든다.
 # 마이그레이션을 복구하면 이 설정은 제거한다.
 MIGRATION_MODULES = {'dreamlens_core': None}
+
+# 테스트 속도를 위해 빠른 해시를 사용한다. 운영 환경에서는 절대 사용하지 않는다.
+PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']

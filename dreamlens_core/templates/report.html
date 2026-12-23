@@ -202,13 +202,20 @@
     {% include 'footer.html' %}
 
     <!-- JavaScript 데이터 -->
+    {{ dream_labels|json_script:"dreamLabelsData" }}
+    {{ dream_data|json_script:"dreamDataData" }}
+    {{ emotion_labels|json_script:"emotionLabelsData" }}
+    {{ emotion_icons|json_script:"emotionIconsData" }}
+    {{ emotion_data|json_script:"emotionDataData" }}
+    {{ keywords|json_script:"keywordsData" }}
     <script>
-        const dreamLabels = {{ dream_labels|safe }};
-        const dreamData = {{ dream_data|safe }};
-        const emotionLabels = {{ emotion_labels|safe }};
-        const emotionIcons = {{ emotion_icons|safe }};
-        const emotionData = {{ emotion_data|safe }};
-        const keywords = {{ keywords|safe }};
+        const readJson = id => JSON.parse(document.getElementById(id).textContent);
+        const dreamLabels = readJson('dreamLabelsData');
+        const dreamData = readJson('dreamDataData');
+        const emotionLabels = readJson('emotionLabelsData');
+        const emotionIcons = readJson('emotionIconsData');
+        const emotionData = readJson('emotionDataData');
+        const keywords = readJson('keywordsData');
         const currentYear = {{ year }};
         const currentMonth = {{ month }};
         const todayYyyymm = {{ today_yyyymm }};

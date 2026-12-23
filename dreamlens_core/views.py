@@ -5,6 +5,7 @@ import calendar
 from collections import defaultdict, Counter
 from datetime import date, datetime
 from datetime import timezone as py_timezone
+from urllib.parse import urlsplit
 
 # --- 서드파티 ---
 import openai
@@ -19,16 +20,17 @@ from django.conf import settings
 from django.http import JsonResponse, HttpResponse
 from django.shortcuts import render, redirect, resolve_url
 from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout, get_user_model
+from django.contrib.auth import authenticate, login, logout, get_user_model, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
 from django.db.models import Count
 
 # --- 로컬 앱 ---
 from .models import Interpretation, Diary
-from .forms import DiaryForm
-from .ai_limits import check_ai_limit
+from .forms import DiaryForm, MyPageForm, RegisterForm
+from .rate_limits import check_ai_limit
 
 User = get_user_model()
 
@@ -501,7 +503,7 @@ def diary_list(request, yyyymm=None):
         'month_days': month_days,
         'prev_yyyymm': prev_yyyymm,
         'next_yyyymm': next_yyyymm,
-        'entries_by_day_json': json.dumps(entries_by_day),
+        'entries_by_day': entries_by_day,
     }
 
     return render(request, 'diary-list.html', context)
@@ -733,14 +735,14 @@ def report(request, yyyymm):
         'has_data': diaries.exists(),
 
         # 차트 정보
-        'dream_labels': json.dumps(dream_labels, ensure_ascii=False),
-        'dream_data': json.dumps(dream_data),
-        'emotion_labels': json.dumps(emotion_labels, ensure_ascii=False),
-        'emotion_icons': json.dumps(emotion_icons, ensure_ascii=False),
-        'emotion_data': json.dumps(emotion_data),
+        'dream_labels': dream_labels,
+        'dream_data': dream_data,
+        'emotion_labels': emotion_labels,
+        'emotion_icons': emotion_icons,
+        'emotion_data': emotion_data,
 
         # 워드 클라우드 정보
-        'keywords': json.dumps(keyword_items, ensure_ascii=False),
+        'keywords': keyword_items,
 
         # 감정 & 키워드 분석 정보
         'analysis_year': year,
@@ -824,40 +826,13 @@ def analyze_emotion_keywords(user, year, month):
 
 # 로그인, 회원가입
 def register_view(request):
-    if request.method == "POST":
-        username = request.POST['username']
-        password = request.POST['password']
-        password2 = request.POST['password2']
-        nickname = request.POST['nickname']
-        birth = request.POST.get('birth', '')
-        gender = request.POST.get('gender', '')
-
-        if User.objects.filter(username=username).exists():
-            messages.error(request, "아이디 중복 확인을 해주세요")
-            return redirect('register_user')
-
-        if password != password2:
-            messages.error(request, "비밀번호가 일치하지 않습니다")
-            return redirect('register_user')
-
-        # 닉네임을 별도로 저장
-        user = User.objects.create_user(username=username, password=password)
-        user.nickname = nickname
-        if birth:
-            try:
-                user.birth = datetime.strptime(birth, "%Y-%m-%d").date()  # 수정됨!
-            except ValueError:
-                messages.error(request, "생년월일 형식이 올바르지 않습니다 (예: 2000-01-01)")
-                return redirect('register_user')
-
-        if gender:
-            user.gender = gender
-        user.save()
-
+    form = RegisterForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        form.save()
         messages.success(request, "회원가입이 완료되었습니다. 로그인 후 이용해주세요.", extra_tags='signup')
         return redirect('login')
 
-    return render(request, 'register-user.html')
+    return render(request, 'register-user.html', {'form': form})
 
 
 def check_username(request):
@@ -873,10 +848,13 @@ def login_view(request):
     if not next_url:
         ref = request.META.get('HTTP_REFERER', '')
         if ref and url_has_allowed_host_and_scheme(ref, {request.get_host()}, require_https=request.is_secure()):
-            next_url = ref
+            # 가입 직후 로그인했을 때 가입 화면으로 되돌아가지 않도록 제외
+            if urlsplit(ref).path not in (resolve_url('register_user'), resolve_url('login')):
+                next_url = ref
     if not next_url:
         next_url = resolve_url(settings.LOGIN_REDIRECT_URL)  # 최종 fallback
 
+    status = 200
     if request.method == 'POST':
         username = request.POST.get('username')
         password = request.POST.get('password')
@@ -889,13 +867,20 @@ def login_view(request):
             if url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
                 return redirect(next_url)
             return redirect(resolve_url(settings.LOGIN_REDIRECT_URL))
+        elif getattr(request, 'login_retry_after', 0):
+            messages.error(request, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.')
+            status = 429
         else:
             messages.error(request, '아이디 또는 비밀번호가 틀렸습니다.')
 
-    return render(request, 'login.html', {'next': next_url})
+    response = render(request, 'login.html', {'next': next_url}, status=status)
+    if status == 429:
+        response['Retry-After'] = str(request.login_retry_after)
+    return response
 
 
-# 로그아웃
+# 로그아웃 (다른 사이트의 링크나 이미지로 로그아웃되지 않도록 POST만 허용)
+@require_POST
 def logout_view(request):
     logout(request)
     return redirect('/')
@@ -904,45 +889,16 @@ def logout_view(request):
 # 마이페이지
 @login_required
 def mypage(request):
-    user = request.user
+    # 저장에 실패한 값이 화면의 다른 곳(헤더의 닉네임 등)에 보이지 않도록 따로 불러온다.
+    user = User.objects.get(pk=request.user.pk)
+    form = MyPageForm(request.POST or None, instance=user, request=request)
 
-    if request.method == 'POST':
-        password = request.POST.get('password', '')
-        password2 = request.POST.get('password2', '')
-        nickname = request.POST.get('nickname', '')
-        birth_raw = request.POST.get('birth', '')  # 입력 이름 'birth'로 통일
-        gender = request.POST.get('gender', '')
+    if request.method == 'POST' and form.is_valid():
+        user = form.save()
+        # 비밀번호를 바꾸면 다른 기기의 로그인은 모두 풀리고, 현재 로그인은 유지한다.
+        if form.cleaned_data.get('password'):
+            update_session_auth_hash(request, user)
+        messages.success(request, "회원 정보가 수정되었습니다.")
+        return redirect('mypage')
 
-        # 닉네임 필수
-        if not nickname:
-            messages.error(request, "닉네임은 필수입니다.")
-            return redirect('mypage')
-
-        # 비밀번호 변경 시 입력값 확인
-        if password or password2:
-            if password != password2:
-                messages.error(request, "비밀번호가 일치하지 않습니다.")
-                return redirect('mypage')
-            else:
-                user.set_password(password)
-
-        # 생년월일 선택 사항 처리
-        if birth_raw:
-            try:
-                user.birth = datetime.strptime(birth_raw, "%Y-%m-%d").date()
-            except ValueError:
-                messages.error(request, "생년월일 형식이 올바르지 않습니다. (예: 1999-01-01)")
-                return redirect('mypage')
-
-        else:
-            user.birth = None  # 입력 안 했으면 비움
-
-        # 나머지 필드 업데이트
-        user.nickname = nickname
-        user.gender = gender
-        user.save()
-
-        messages.success(request, "회원 정보가 수정되었습니다. 다시 로그인해주세요.")
-        return redirect('login')  # 비밀번호 변경 가능성이 있으므로 로그인 페이지로 리다이렉트
-
-    return render(request, 'mypage.html')
+    return render(request, 'mypage.html', {'form': form})

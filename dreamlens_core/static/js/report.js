@@ -140,7 +140,7 @@ document.addEventListener("DOMContentLoaded", function () {
         if (!resultLabel) return;
 
         if (!hasData) {
-            resultLabel.innerHTML = `${currentYear}년 ${currentMonth}월에는 꿈 일기가 없습니다.`;
+            resultLabel.textContent = `${currentYear}년 ${currentMonth}월에는 꿈 일기가 없습니다.`;
             return;
         }
 
@@ -148,13 +148,13 @@ document.addEventListener("DOMContentLoaded", function () {
             const maxIndex = emotionData.indexOf(Math.max(...emotionData));
             if (maxIndex !== -1 && emotionLabels[maxIndex] && emotionIcons[maxIndex]) {
                 const label = `${emotionIcons[maxIndex]} ${emotionLabels[maxIndex]}`;
-                resultLabel.innerHTML = `가장 많이 느낀 감정은 ${label}이네요!`;
+                resultLabel.textContent = `가장 많이 느낀 감정은 ${label}이네요!`;
             }
         } else if (target === "dream" && dreamData && dreamData.length > 0) {
             const maxIndex = dreamData.indexOf(Math.max(...dreamData));
             if (maxIndex !== -1 && dreamLabels[maxIndex]) {
                 const mapped = dreamLabelMap[dreamLabels[maxIndex]] || dreamLabels[maxIndex];
-                resultLabel.innerHTML = `가장 많이 꾼 꿈 종류는 ${mapped}이네요!`;
+                resultLabel.textContent = `가장 많이 꾼 꿈 종류는 ${mapped}이네요!`;
             }
         }
     }
@@ -362,12 +362,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
     if (resultLabel) {
         if (!hasData) {
-            resultLabel.innerHTML = `${currentYear}년 ${currentMonth}월에는 꿈 일기가 없습니다.`;
+            resultLabel.textContent = `${currentYear}년 ${currentMonth}월에는 꿈 일기가 없습니다.`;
         } else if (dreamData && dreamData.length > 0) {
             const maxIndex = dreamData.indexOf(Math.max(...dreamData));
             if (maxIndex !== -1 && dreamLabels && dreamLabels[maxIndex]) {
                 const mapped = dreamLabelMap[dreamLabels[maxIndex]] || dreamLabels[maxIndex];
-                resultLabel.innerHTML = `가장 많이 꾼 꿈 종류는 ${mapped}이네요!`;
+                resultLabel.textContent = `가장 많이 꾼 꿈 종류는 ${mapped}이네요!`;
             }
         }
     }
