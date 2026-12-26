@@ -1,3 +1,4 @@
+-- 참고용입니다. 이 데이터는 python manage.py migrate가 자동으로 넣습니다.
 INSERT INTO dreamlens_core_dreamtype(type)
 VALUES ('good'), ('bad'), ('normal');
 

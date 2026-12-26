@@ -12,7 +12,6 @@ import openai
 import faiss
 import numpy as np
 import pandas as pd
-import pytz
 from dateutil.relativedelta import relativedelta
 
 # --- Django ---
@@ -422,15 +421,15 @@ def diary_list(request, yyyymm=None):
     else:
         ny, nm = year, month + 1
     end_local = timezone.make_aware(datetime(ny, nm, 1, 0, 0), tz)
-    start_utc = start_local.astimezone(pytz.UTC)
-    end_utc = end_local.astimezone(pytz.UTC)
+    start_utc = start_local.astimezone(py_timezone.utc)
+    end_utc = end_local.astimezone(py_timezone.utc)
 
     # 6) 해당 기간의 일기 조회 (pk 오름차순)
     qs = Diary.objects.filter(
         user=request.user,
         date__gte=start_utc,
         date__lt=end_utc,
-    ).order_by('pk')
+    ).select_related('dream_type', 'interpretation').order_by('pk')
 
     # 7) 날짜별 색상용 정보(day_info)와 모달용 엔트리(entries_by_day) 수집
     day_info = {}
@@ -442,7 +441,7 @@ def diary_list(request, yyyymm=None):
         if d not in day_info:
             day_info[d] = {
                 'pk': entry.pk,
-                'dream_type': entry.dream_type_id,
+                'dream_type': entry.dream_type.type if entry.dream_type else None,
             }
 
         # 모달용: interpretation.input_text 앞 20자 잘라서 title로 사용
@@ -477,8 +476,8 @@ def diary_list(request, yyyymm=None):
                 if info:
                     pk = info['pk']
                     t = info['dream_type']
-                    is_good = (t == 1)
-                    is_bad = (t == 2)
+                    is_good = (t == 'good')
+                    is_bad = (t == 'bad')
                     is_normal = not (is_good or is_bad)
                 else:
                     pk = None

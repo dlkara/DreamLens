@@ -108,16 +108,27 @@ DreamLens/
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env   # 값을 채운 뒤 진행
 
-python manage.py migrate
+python manage.py migrate   # 테이블과 기본 꿈 종류·감정 데이터를 만듭니다
 python manage.py runserver
 ```
+
+MySQL 데이터베이스는 이모지를 구분해 저장할 수 있도록 다음과 같이 만듭니다.
+
+```sql
+CREATE DATABASE dreamlens_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+```
+
+배포할 때는 `python manage.py collectstatic`을 먼저 실행해야 하며, `DJANGO_DEBUG`를 켜지 않으면 HTTPS로만 접속할 수 있습니다.
 
 환경변수는 `.env.example`을 `.env`로 복사해 설정합니다. `DJANGO_SECRET_KEY`가 없으면 서버가 시작되지 않으며, 로컬 개발에서는 `DJANGO_DEBUG=True`를 지정합니다.
 
 ```env
 DJANGO_SECRET_KEY=
 DJANGO_DEBUG=
+DJANGO_ALLOWED_HOSTS=
+DJANGO_HTTPS=
 TRUSTED_PROXY_COUNT=0
 DB_NAME=
 DB_USER=

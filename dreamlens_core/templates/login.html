@@ -85,24 +85,26 @@
                     소셜 계정으로 간편 로그인
                 </h3>
 
-                {% with carry=next %}
-                <div class="social-login-buttons">
-                    <a href="{% url 'social:begin' 'google-oauth2' %}{% if next %}?next={{ next|urlencode }}{% endif %}" class="btn-social btn-google">
+                <!-- 소셜 로그인은 POST 요청으로만 시작할 수 있다 -->
+                <form method="post" class="social-login-buttons">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ next }}">
+
+                    <button type="submit" formaction="{% url 'social:begin' 'google-oauth2' %}" class="btn-social btn-google">
                         <i class="fab fa-google social-icon"></i>
                         <span>구글로<br>로그인</span>
-                    </a>
+                    </button>
 
-                    <a href="{% url 'social:begin' 'kakao' %}{% if next %}?next={{ next|urlencode }}{% endif %}" class="btn-social btn-kakao">
+                    <button type="submit" formaction="{% url 'social:begin' 'kakao' %}" class="btn-social btn-kakao">
                         <i class="fas fa-comment social-icon"></i>
                         <span>카카오로<br>로그인</span>
-                    </a>
+                    </button>
 
-                    <a href="{% url 'social:begin' 'naver' %}{% if next %}?next={{ next|urlencode }}{% endif %}" class="btn-social btn-naver">
+                    <button type="submit" formaction="{% url 'social:begin' 'naver' %}" class="btn-social btn-naver">
                         <i class="fab fa-neos social-icon"></i>
                         <span>네이버로<br>로그인</span>
-                    </a>
-                </div>
-                {% endwith %}
+                    </button>
+                </form>
 
 
             <!-- 메시지 출력 -->

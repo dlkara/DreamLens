@@ -1,11 +1,14 @@
+import json
 import os
 import subprocess
 import sys
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.management import call_command
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -23,7 +26,7 @@ class DiaryAccessTests(TestCase):
         cls.owner = User.objects.create_user('owner', password='pw', nickname='o')
         cls.other = User.objects.create_user('other', password='pw', nickname='x')
         cls.emotion = Emotion.objects.create(icon='😀', name='기쁨')
-        cls.dream_type = DreamType.objects.create(type='good')
+        cls.dream_type = DreamType.objects.get(type='good')
         cls.interpretation = Interpretation.objects.create(
             user=cls.owner, input_text='비밀 꿈', result='비밀 해몽', keywords='a, b', summary='s',
         )
@@ -213,7 +216,7 @@ class ScriptInjectionTests(TestCase):
         Diary.objects.create(
             user=user, interpretation=interpretation,
             emotion=Emotion.objects.create(icon='😀', name=self.payload),
-            dream_type=DreamType.objects.create(type='good'),
+            dream_type=DreamType.objects.get(type='good'),
         )
         self.client.force_login(user, backend='dreamlens_core.backends.RateLimitedModelBackend')
         self.month = timezone.localdate().strftime('%Y%m')
@@ -418,6 +421,73 @@ class ClientIpTests(SimpleTestCase):
         self.assertEqual(self.ip('2001:db8::1'), self.ip('2001:db8::ffff'))
 
 
+@override_settings(
+    SOCIAL_AUTH_GOOGLE_OAUTH2_KEY='google-id', SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET='s',
+    SOCIAL_AUTH_KAKAO_KEY='kakao-id', SOCIAL_AUTH_NAVER_KEY='naver-id', SOCIAL_AUTH_NAVER_SECRET='s',
+)
+class SocialLoginTests(TestCase):
+    """제공자 서버의 응답만 가짜로 바꾸고 로그인 시작부터 완료까지 확인한다."""
+    profiles = {
+        'google-oauth2': ('google.GoogleOAuth2', 'google-id', {
+            'sub': '1', 'email': 'g@example.com', 'email_verified': True, 'name': 'G User',
+        }),
+        'kakao': ('kakao.KakaoOAuth2', 'kakao-id', {'id': 2, 'properties': {'nickname': '카카오'}}),
+        'naver': ('naver.NaverOAuth2', 'naver-id', {'id': '3', 'email': 'n@example.com', 'username': '네이버'}),
+    }
+
+    def test_login_flow(self):
+        for name, (path, client_id, profile) in self.profiles.items():
+            with self.subTest(name=name):
+                client = self.client_class()
+                response = client.post(reverse('social:begin', args=[name]), {'next': reverse('mypage')})
+                self.assertEqual(response.status_code, 302)
+                query = parse_qs(urlsplit(response['Location']).query)
+                self.assertEqual(query['client_id'], [client_id])
+                state = query.get('state') or parse_qs(urlsplit(query['redirect_uri'][0]).query)['redirect_state']
+
+                backend = f'social_core.backends.{path}'
+                token = {'access_token': 'token', 'token_type': 'bearer'}
+                with (
+                    mock.patch(f'{backend}.request_access_token', return_value=token),
+                    mock.patch(f'{backend}.user_data', return_value=profile),
+                ):
+                    response = client.get(
+                        reverse('social:complete', args=[name]),
+                        {'code': 'c', 'state': state[0], 'redirect_state': state[0]},
+                    )
+                self.assertRedirects(response, reverse('mypage'))
+        self.assertEqual(User.objects.count(), 3)
+
+    def test_login_page_starts_social_login_with_post(self):
+        self.assertEqual(self.client.get(reverse('social:begin', args=['naver'])).status_code, 405)
+        response = self.client.get(reverse('login'))
+        for name in self.profiles:
+            self.assertContains(response, f'formaction="{reverse("social:begin", args=[name])}"')
+
+
+class MigrationTests(TestCase):
+    def test_models_and_migrations_match(self):
+        call_command('makemigrations', check=True, dry_run=True, verbosity=0)
+
+    def test_default_choices_exist_after_migrate(self):
+        self.assertEqual(set(DreamType.objects.values_list('type', flat=True)), {'good', 'bad', 'normal'})
+        self.assertEqual(Emotion.objects.count(), 8)
+
+
+class DiaryListColorTests(TestCase):
+    def test_color_follows_dream_type(self):
+        user = User.objects.create_user('u', password='pw', nickname='u')
+        self.client.force_login(user, backend='dreamlens_core.backends.RateLimitedModelBackend')
+        url = reverse('diary_list', args=[timezone.localdate().strftime('%Y%m')])
+        for name in ('good', 'bad', 'normal'):
+            with self.subTest(name=name):
+                Diary.objects.all().delete()
+                Diary.objects.create(user=user, dream_type=DreamType.objects.get(type=name))
+                cells = [c for week in self.client.get(url).context['month_days'] for c in week]
+                colors = [k for c in cells for k in ('good', 'bad', 'normal') if c[f'is_{k}']]
+                self.assertEqual(colors, [name])
+
+
 class NotFoundTests(SimpleTestCase):
     def test_missing_static_file_returns_404(self):
         self.assertEqual(self.client.get('/static/none.css').status_code, 404)
@@ -428,9 +498,11 @@ class SettingsTests(SimpleTestCase):
         """새 프로세스에서 settings를 불러온다. .env 파일의 값은 읽지 않게 한다."""
         code = (
             "import dotenv; dotenv.load_dotenv = lambda *a, **k: None\n"
-            "from dreamlens_project import settings; print(settings.DEBUG)"
+            "import json; from dreamlens_project import settings as s; "
+            "print(json.dumps({k: getattr(s, k) for k in dir(s) if k.isupper()}, default=str))"
         )
-        base = {k: v for k, v in os.environ.items() if not k.startswith('DJANGO_')}
+        ignored = ('DJANGO_', 'TRUSTED_PROXY_COUNT', 'NAVER_')
+        base = {k: v for k, v in os.environ.items() if not k.startswith(ignored)}
         return subprocess.run(
             [sys.executable, '-c', code], cwd=settings.BASE_DIR,
             env={**base, 'PYTHONUTF8': '1', **env}, capture_output=True, encoding='utf-8',
@@ -442,7 +514,34 @@ class SettingsTests(SimpleTestCase):
         self.assertIn('DJANGO_SECRET_KEY', result.stderr)
 
     def test_debug_is_off_unless_enabled(self):
-        for value, expected in ((None, 'False'), ('False', 'False'), ('True', 'True')):
+        for value, expected in (('', False), ('False', False), ('True', True)):
             with self.subTest(value=value):
-                env = {} if value is None else {'DJANGO_DEBUG': value}
-                self.assertEqual(self.load(DJANGO_SECRET_KEY='x', **env).stdout.strip(), expected)
+                self.assertIs(self.values(DJANGO_DEBUG=value)['DEBUG'], expected)
+
+    def values(self, **env):
+        result = self.load(DJANGO_SECRET_KEY='x', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_https_is_on_by_default_in_production(self):
+        values = self.values()
+        for name in ('SECURE_SSL_REDIRECT', 'SESSION_COOKIE_SECURE', 'CSRF_COOKIE_SECURE'):
+            self.assertIs(values[name], True)
+        self.assertGreater(values['SECURE_HSTS_SECONDS'], 0)
+        # 프록시가 없으면 위조할 수 있는 헤더를 믿지 않는다.
+        self.assertNotIn('SECURE_PROXY_SSL_HEADER', values)
+
+    def test_https_can_be_turned_off(self):
+        for env in ({'DJANGO_DEBUG': 'True'}, {'DJANGO_HTTPS': 'False'}):
+            with self.subTest(env=env):
+                values = self.values(**env)
+                self.assertIs(values['SECURE_SSL_REDIRECT'], False)
+                self.assertEqual(values['SECURE_HSTS_SECONDS'], 0)
+
+    def test_deploy_values_come_from_environment(self):
+        values = self.values(
+            DJANGO_ALLOWED_HOSTS='a.example, b.example', TRUSTED_PROXY_COUNT='1', NAVER_CLIENT_ID='naver-id',
+        )
+        self.assertEqual(values['ALLOWED_HOSTS'], ['a.example', 'b.example'])
+        self.assertEqual(values['SECURE_PROXY_SSL_HEADER'], ['HTTP_X_FORWARDED_PROTO', 'https'])
+        self.assertEqual(values['SOCIAL_AUTH_NAVER_KEY'], 'naver-id')
