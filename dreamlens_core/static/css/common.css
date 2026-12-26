@@ -1599,6 +1599,8 @@ input[type="date"] {
 
 /* 소셜 로그인 버튼 공통 스타일 */
 .btn-social {
+    font-family: inherit;
+    cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;

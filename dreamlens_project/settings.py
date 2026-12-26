@@ -23,6 +23,15 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv()
 
 
+def env_bool(name, default):
+    value = os.getenv(name, '').strip().lower()
+    return value in ('1', 'true', 'yes', 'on') if value else default
+
+
+def env_list(name):
+    return [item.strip() for item in os.getenv(name, '').split(',') if item.strip()]
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
@@ -35,9 +44,38 @@ if not SECRET_KEY:
 
 # SECURITY WARNING: don't run with debug turned on in production!
 # 값을 지정하지 않으면 안전하게 꺼진 상태로 동작한다. 로컬 개발 시 .env에 DJANGO_DEBUG=True 추가
-DEBUG = os.getenv('DJANGO_DEBUG', '').strip().lower() in ('1', 'true', 'yes', 'on')
+DEBUG = env_bool('DJANGO_DEBUG', False)
 
-ALLOWED_HOSTS = ['127.0.0.1', 'localhost']
+ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS') or ['127.0.0.1', 'localhost']
+
+# 다른 도메인을 거쳐 들어오는 POST 요청을 허용할 때만 지정한다. 예: https://www.example.com
+CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
+
+# 앱 앞에 있는 신뢰할 수 있는 프록시(nginx, 로드밸런서 등)의 개수.
+# 0이면 위조 가능한 X-Forwarded-* 헤더를 무시하고 접속 정보를 그대로 사용한다.
+TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT') or 0)
+
+
+# ------------------------------
+# HTTPS (DEBUG가 꺼지면 기본으로 켜진다)
+# ------------------------------
+HTTPS_ENABLED = env_bool('DJANGO_HTTPS', not DEBUG)
+
+SECURE_SSL_REDIRECT = HTTPS_ENABLED
+SESSION_COOKIE_SECURE = HTTPS_ENABLED
+CSRF_COOKIE_SECURE = HTTPS_ENABLED
+
+# 브라우저가 이 시간(초) 동안 HTTPS로만 접속한다. 되돌리기 어려우므로 짧게 시작하고,
+# HTTPS가 안정적으로 동작하는 것을 확인한 뒤 늘린다. 예: 31536000 (1년)
+SECURE_HSTS_SECONDS = int(os.getenv('DJANGO_HSTS_SECONDS') or 3600) if HTTPS_ENABLED else 0
+
+# 하위 도메인 전체와 브라우저 내장 목록에 영향을 주는 HSTS 옵션은 의도적으로 켜지 않는다.
+SILENCED_SYSTEM_CHECKS = ['security.W005', 'security.W021']
+
+# HTTPS를 프록시가 처리하면 원래 요청이 HTTPS였는지 이 헤더로 판단한다.
+# 프록시는 클라이언트가 보낸 X-Forwarded-Proto를 반드시 덮어써야 한다.
+if TRUSTED_PROXY_COUNT > 0:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -147,7 +185,10 @@ STATICFILES_DIRS = [
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # WhiteNoiseMiddleware 정적 파일 자동 압축 및 캐싱 방식 이용
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 
 # Default primary key field type
@@ -179,10 +220,6 @@ AI_GLOBAL_DAILY_LIMIT = 500  # 서비스 전체의 하루 최대 횟수
 LOGIN_LIMIT_WINDOW = 15 * 60    # 집계 시간(초)
 LOGIN_MAX_FAILURES = 5          # 같은 IP에서 한 계정에 대한 최대 실패 횟수
 LOGIN_MAX_FAILURES_PER_IP = 30  # 같은 IP에서 모든 계정을 합친 최대 실패 횟수
-
-# 앱 앞에 있는 신뢰할 수 있는 프록시(nginx, 로드밸런서 등)의 개수.
-# 0이면 위조 가능한 X-Forwarded-For 헤더를 무시하고 접속 IP를 그대로 사용한다.
-TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT') or 0)
 
 # 호출 횟수를 저장하는 캐시. 로컬 메모리는 프로세스마다 따로 집계되므로
 # 워커를 여러 개 띄우는 환경에서는 Redis 같은 공유 캐시로 바꿔야 한다.
@@ -237,7 +274,7 @@ SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET = os.getenv('GOOGLE_CLIENT_SECRET')
 
 SOCIAL_AUTH_KAKAO_KEY = os.getenv('KAKAO_CLIENT_ID')
 
-SOCIAL_AUTH_NAVER_CLIENT_ID = os.getenv('NAVER_CLIENT_ID')
+SOCIAL_AUTH_NAVER_KEY = os.getenv('NAVER_CLIENT_ID')
 SOCIAL_AUTH_NAVER_SECRET = os.getenv('NAVER_CLIENT_SECRET')
 
 
