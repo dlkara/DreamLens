@@ -5,31 +5,29 @@ import calendar
 from collections import defaultdict, Counter
 from datetime import date, datetime
 from datetime import timezone as py_timezone
-from urllib.parse import urlsplit
 
 # --- 서드파티 ---
 import openai
 import faiss
 import numpy as np
 import pandas as pd
+import pytz
 from dateutil.relativedelta import relativedelta
 
 # --- Django ---
 from django.conf import settings
-from django.http import JsonResponse, HttpResponse
+from django.http import JsonResponse, HttpResponse, Http404
 from django.shortcuts import render, redirect, resolve_url
 from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout, get_user_model, update_session_auth_hash
+from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.contrib.auth.decorators import login_required
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_POST
 from django.db.models import Count
 
 # --- 로컬 앱 ---
 from .models import Interpretation, Diary
-from .forms import DiaryForm, MyPageForm, RegisterForm
-from .rate_limits import check_ai_limit
+from .forms import DiaryForm
 
 User = get_user_model()
 
@@ -51,9 +49,9 @@ def index(request):
 
 
 def custom_404(request, exception):
-    # 정적 파일 요청에는 안내 스크립트 없이 404만 반환 (여기서 예외를 던지면 500이 된다)
+    # 정적 파일 요청은 완전히 예외 처리
     if request.path.startswith('/static/') or request.path.startswith('/media/'):
-        return HttpResponse(status=404)
+        raise Http404()  # 반드시 예외 발생시켜야 정적 핸들러가 작동함
 
     html = """
         <script>
@@ -153,23 +151,14 @@ def generate_llm_response(user_dream, retrieved_data, categories_data):
                 {"role": "user", "content": prompt}
             ],
             temperature=0.7,
-            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
         )
         return response.choices[0].message.content
     except Exception as e:
         return f"AI 답변 생성 중 오류가 발생했습니다: {e}"
 
 
-def ai_limit_response(request, template, context, retry_after):
-    """AI 호출 한도를 넘었을 때의 안내 화면"""
-    context['error'] = "AI 이용 한도를 초과했습니다. 잠시 후 다시 시도해주세요."
-    response = render(request, template, context, status=429)
-    response['Retry-After'] = str(retry_after)
-    return response
-
-
 def dream_interpreter(request):
-    context = {'max_length': settings.AI_DREAM_MAX_LENGTH}
+    context = {}
 
     # GET 요청
     if request.method == "GET":
@@ -180,21 +169,11 @@ def dream_interpreter(request):
 
     # POST 요청 (해몽하기 버튼 눌렀을 시)
     elif request.method == "POST":
-        # 브라우저는 줄바꿈을 \r\n으로 보내므로, 화면의 글자 수와 맞도록 \n으로 통일
-        dream = request.POST.get('input_text', '').replace('\r\n', '\n').strip()
+        dream = request.POST['input_text'].strip()
         context['dream'] = dream
-
-        if len(dream) > settings.AI_DREAM_MAX_LENGTH:
-            context['error'] = f"꿈 내용은 {settings.AI_DREAM_MAX_LENGTH}자 이내로 입력해주세요."
-            return render(request, 'interpret.html', context, status=400)
-
         request.session['saved_dream'] = dream
 
         if dream and faiss_index is not None:
-            retry_after = check_ai_limit(request)
-            if retry_after:
-                return ai_limit_response(request, 'interpret.html', context, retry_after)
-
             # 1. 사용자 꿈 임베딩 및 Faiss 검색
             query_vector = get_embedding(dream)
             k = 5
@@ -344,13 +323,12 @@ def generate_interpretation(keywords):
             {"role": "user", "content": prompt}
         ],
         temperature=0.7,
-        max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
     )
     return response.choices[0].message.content
 
 
 def dream_combiner(request):
-    context = {"loading": False, "max_length": settings.AI_KEYWORD_MAX_LENGTH}
+    context = {"loading": False}
 
     if request.method == "POST":
         kw1 = request.POST.get("kw1", "").strip()
@@ -361,15 +339,7 @@ def dream_combiner(request):
 
         context.update({"kw1": kw1, "kw2": kw2, "kw3": kw3})
 
-        if any(len(k) > settings.AI_KEYWORD_MAX_LENGTH for k in keywords):
-            context["error"] = f"키워드는 {settings.AI_KEYWORD_MAX_LENGTH}자 이내로 입력해주세요."
-            return render(request, "combine.html", context, status=400)
-
         if 1 <= len(keywords) <= 3:
-            retry_after = check_ai_limit(request)
-            if retry_after:
-                return ai_limit_response(request, "combine.html", context, retry_after)
-
             context["loading"] = True
 
             result = generate_interpretation(keywords)
@@ -421,15 +391,15 @@ def diary_list(request, yyyymm=None):
     else:
         ny, nm = year, month + 1
     end_local = timezone.make_aware(datetime(ny, nm, 1, 0, 0), tz)
-    start_utc = start_local.astimezone(py_timezone.utc)
-    end_utc = end_local.astimezone(py_timezone.utc)
+    start_utc = start_local.astimezone(pytz.UTC)
+    end_utc = end_local.astimezone(pytz.UTC)
 
     # 6) 해당 기간의 일기 조회 (pk 오름차순)
     qs = Diary.objects.filter(
         user=request.user,
         date__gte=start_utc,
         date__lt=end_utc,
-    ).select_related('dream_type', 'interpretation').order_by('pk')
+    ).order_by('pk')
 
     # 7) 날짜별 색상용 정보(day_info)와 모달용 엔트리(entries_by_day) 수집
     day_info = {}
@@ -441,7 +411,7 @@ def diary_list(request, yyyymm=None):
         if d not in day_info:
             day_info[d] = {
                 'pk': entry.pk,
-                'dream_type': entry.dream_type.type if entry.dream_type else None,
+                'dream_type': entry.dream_type_id,
             }
 
         # 모달용: interpretation.input_text 앞 20자 잘라서 title로 사용
@@ -476,8 +446,8 @@ def diary_list(request, yyyymm=None):
                 if info:
                     pk = info['pk']
                     t = info['dream_type']
-                    is_good = (t == 'good')
-                    is_bad = (t == 'bad')
+                    is_good = (t == 1)
+                    is_bad = (t == 2)
                     is_normal = not (is_good or is_bad)
                 else:
                     pk = None
@@ -502,7 +472,7 @@ def diary_list(request, yyyymm=None):
         'month_days': month_days,
         'prev_yyyymm': prev_yyyymm,
         'next_yyyymm': next_yyyymm,
-        'entries_by_day': entries_by_day,
+        'entries_by_day_json': json.dumps(entries_by_day),
     }
 
     return render(request, 'diary-list.html', context)
@@ -533,21 +503,6 @@ def diary_detail(request, pk):
         })
 
 
-def get_own_interpretation(request):
-    """POST로 받은 interpret_pk의 해몽을 반환한다. 본인의 해몽이 아니면 None"""
-    try:
-        return Interpretation.objects.get(pk=request.POST.get('interpret_pk'), user=request.user)
-    except (Interpretation.DoesNotExist, ValueError):
-        return None
-
-
-def interpretation_not_found(request):
-    # 다른 사람의 해몽인지, 없는 해몽인지 구분해서 알려주지 않는다.
-    return render(request, 'diary-access-limit.html', {
-        'error_message': "존재하지 않는 해몽입니다.",
-    }, status=404)
-
-
 @login_required
 def diary_write(request):
     if request.method == "GET":
@@ -558,38 +513,26 @@ def diary_write(request):
         # })
 
     elif request.method == "POST":
-        interpretation = get_own_interpretation(request)
-        if interpretation is None:
-            return interpretation_not_found(request)
-
         context = {}
-        context['interpretation'] = interpretation
+        context['interpretation'] = Interpretation.objects.get(pk=request.POST['interpret_pk'])
         context['form'] = DiaryForm()
 
         return render(request, "diary-write.html", context)
 
 
-@login_required
 def diary_writeOk(request):
-    if request.method != 'POST':
-        return render(request, "inaccessible.html")
+    if request.method == 'POST':
+        context = {}
+        form = DiaryForm(request.POST)
+        if form.is_valid():
+            diary = form.save(commit=False)
+            diary.user = request.user
+            diary.interpretation = Interpretation.objects.get(pk=request.POST['interpret_pk'])
+            diary.save()
 
-    interpretation = get_own_interpretation(request)
-    if interpretation is None:
-        return interpretation_not_found(request)
-
-    form = DiaryForm(request.POST)
-    if not form.is_valid():
-        return render(request, 'diary-write.html', {
-            'interpretation': interpretation,
-            'form': form,
-        })
-
-    diary = form.save(commit=False)
-    diary.user = request.user
-    diary.interpretation = interpretation
-    diary.save()
-    return render(request, 'diary-writeOk.html', {'pk': diary.pk})
+            context['pk'] = diary.pk
+            # print(context, diary.pk)
+            return render(request, 'diary-writeOk.html', context)
 
 
 @login_required
@@ -633,19 +576,16 @@ def diary_updateOk(request, pk):
     return render(request, 'diary-updateOk.html', {'pk': pk})
 
 
-@login_required
 def diary_delete(request):
-    if request.method != "POST":
-        return render(request, "inaccessible.html")
-
-    try:
-        # 본인의 일기만 삭제할 수 있다.
-        diary = Diary.objects.get(pk=request.POST.get('pk'), user=request.user)
-        deleted_count, _ = diary.delete()  # DELETE => Tuple[int, dict[str, int]]
-        # (deleted_count, deleted_dict)
-        # (삭제된 개체수, 모델별 삭제수)
-    except (Diary.DoesNotExist, ValueError):
-        deleted_count = 0
+    if request.method == "POST":
+        try:
+            pk = request.POST['pk']
+            diary = Diary.objects.get(pk=pk)
+            deleted_count, _ = diary.delete()  # DELETE => Tuple[int, dict[str, int]]
+            # (deleted_count, deleted_dict)
+            # (삭제된 개체수, 모델별 삭제수)
+        except Diary.DoesNotExist:
+            deleted_count = 0
     return render(request, 'diary-delete.html', {'result': deleted_count})
 
 
@@ -734,14 +674,14 @@ def report(request, yyyymm):
         'has_data': diaries.exists(),
 
         # 차트 정보
-        'dream_labels': dream_labels,
-        'dream_data': dream_data,
-        'emotion_labels': emotion_labels,
-        'emotion_icons': emotion_icons,
-        'emotion_data': emotion_data,
+        'dream_labels': json.dumps(dream_labels, ensure_ascii=False),
+        'dream_data': json.dumps(dream_data),
+        'emotion_labels': json.dumps(emotion_labels, ensure_ascii=False),
+        'emotion_icons': json.dumps(emotion_icons, ensure_ascii=False),
+        'emotion_data': json.dumps(emotion_data),
 
         # 워드 클라우드 정보
-        'keywords': keyword_items,
+        'keywords': json.dumps(keyword_items, ensure_ascii=False),
 
         # 감정 & 키워드 분석 정보
         'analysis_year': year,
@@ -825,13 +765,40 @@ def analyze_emotion_keywords(user, year, month):
 
 # 로그인, 회원가입
 def register_view(request):
-    form = RegisterForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        form.save()
+    if request.method == "POST":
+        username = request.POST['username']
+        password = request.POST['password']
+        password2 = request.POST['password2']
+        nickname = request.POST['nickname']
+        birth = request.POST.get('birth', '')
+        gender = request.POST.get('gender', '')
+
+        if User.objects.filter(username=username).exists():
+            messages.error(request, "아이디 중복 확인을 해주세요")
+            return redirect('register_user')
+
+        if password != password2:
+            messages.error(request, "비밀번호가 일치하지 않습니다")
+            return redirect('register_user')
+
+        # 닉네임을 별도로 저장
+        user = User.objects.create_user(username=username, password=password)
+        user.nickname = nickname
+        if birth:
+            try:
+                user.birth = datetime.strptime(birth, "%Y-%m-%d").date()  # 수정됨!
+            except ValueError:
+                messages.error(request, "생년월일 형식이 올바르지 않습니다 (예: 2000-01-01)")
+                return redirect('register_user')
+
+        if gender:
+            user.gender = gender
+        user.save()
+
         messages.success(request, "회원가입이 완료되었습니다. 로그인 후 이용해주세요.", extra_tags='signup')
         return redirect('login')
 
-    return render(request, 'register-user.html', {'form': form})
+    return render(request, 'register-user.html')
 
 
 def check_username(request):
@@ -847,13 +814,10 @@ def login_view(request):
     if not next_url:
         ref = request.META.get('HTTP_REFERER', '')
         if ref and url_has_allowed_host_and_scheme(ref, {request.get_host()}, require_https=request.is_secure()):
-            # 가입 직후 로그인했을 때 가입 화면으로 되돌아가지 않도록 제외
-            if urlsplit(ref).path not in (resolve_url('register_user'), resolve_url('login')):
-                next_url = ref
+            next_url = ref
     if not next_url:
         next_url = resolve_url(settings.LOGIN_REDIRECT_URL)  # 최종 fallback
 
-    status = 200
     if request.method == 'POST':
         username = request.POST.get('username')
         password = request.POST.get('password')
@@ -866,20 +830,13 @@ def login_view(request):
             if url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
                 return redirect(next_url)
             return redirect(resolve_url(settings.LOGIN_REDIRECT_URL))
-        elif getattr(request, 'login_retry_after', 0):
-            messages.error(request, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.')
-            status = 429
         else:
             messages.error(request, '아이디 또는 비밀번호가 틀렸습니다.')
 
-    response = render(request, 'login.html', {'next': next_url}, status=status)
-    if status == 429:
-        response['Retry-After'] = str(request.login_retry_after)
-    return response
+    return render(request, 'login.html', {'next': next_url})
 
 
-# 로그아웃 (다른 사이트의 링크나 이미지로 로그아웃되지 않도록 POST만 허용)
-@require_POST
+# 로그아웃
 def logout_view(request):
     logout(request)
     return redirect('/')
@@ -888,16 +845,45 @@ def logout_view(request):
 # 마이페이지
 @login_required
 def mypage(request):
-    # 저장에 실패한 값이 화면의 다른 곳(헤더의 닉네임 등)에 보이지 않도록 따로 불러온다.
-    user = User.objects.get(pk=request.user.pk)
-    form = MyPageForm(request.POST or None, instance=user, request=request)
+    user = request.user
 
-    if request.method == 'POST' and form.is_valid():
-        user = form.save()
-        # 비밀번호를 바꾸면 다른 기기의 로그인은 모두 풀리고, 현재 로그인은 유지한다.
-        if form.cleaned_data.get('password'):
-            update_session_auth_hash(request, user)
-        messages.success(request, "회원 정보가 수정되었습니다.")
-        return redirect('mypage')
+    if request.method == 'POST':
+        password = request.POST.get('password', '')
+        password2 = request.POST.get('password2', '')
+        nickname = request.POST.get('nickname', '')
+        birth_raw = request.POST.get('birth', '')  # 입력 이름 'birth'로 통일
+        gender = request.POST.get('gender', '')
 
-    return render(request, 'mypage.html', {'form': form})
+        # 닉네임 필수
+        if not nickname:
+            messages.error(request, "닉네임은 필수입니다.")
+            return redirect('mypage')
+
+        # 비밀번호 변경 시 입력값 확인
+        if password or password2:
+            if password != password2:
+                messages.error(request, "비밀번호가 일치하지 않습니다.")
+                return redirect('mypage')
+            else:
+                user.set_password(password)
+
+        # 생년월일 선택 사항 처리
+        if birth_raw:
+            try:
+                user.birth = datetime.strptime(birth_raw, "%Y-%m-%d").date()
+            except ValueError:
+                messages.error(request, "생년월일 형식이 올바르지 않습니다. (예: 1999-01-01)")
+                return redirect('mypage')
+
+        else:
+            user.birth = None  # 입력 안 했으면 비움
+
+        # 나머지 필드 업데이트
+        user.nickname = nickname
+        user.gender = gender
+        user.save()
+
+        messages.success(request, "회원 정보가 수정되었습니다. 다시 로그인해주세요.")
+        return redirect('login')  # 비밀번호 변경 가능성이 있으므로 로그인 페이지로 리다이렉트
+
+    return render(request, 'mypage.html')
