@@ -10,72 +10,22 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
-import os
 from pathlib import Path
-
-from django.core.exceptions import ImproperlyConfigured
-from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-# .env 값을 아래 설정에서 사용하므로 가장 먼저 불러온다.
-load_dotenv()
-
-
-def env_bool(name, default):
-    value = os.getenv(name, '').strip().lower()
-    return value in ('1', 'true', 'yes', 'on') if value else default
-
-
-def env_list(name):
-    return [item.strip() for item in os.getenv(name, '').split(',') if item.strip()]
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
-if not SECRET_KEY:
-    raise ImproperlyConfigured(
-        "환경변수 DJANGO_SECRET_KEY가 없습니다. .env.example을 참고해 .env에 추가하세요."
-    )
+SECRET_KEY = 'django-insecure-!7uca^+ztqa8p7$g5e)9-t^had#i=ct)3_v+)86dm(96j&65&b'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-# 값을 지정하지 않으면 안전하게 꺼진 상태로 동작한다. 로컬 개발 시 .env에 DJANGO_DEBUG=True 추가
-DEBUG = env_bool('DJANGO_DEBUG', False)
+DEBUG = True
 
-ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS') or ['127.0.0.1', 'localhost']
-
-# 다른 도메인을 거쳐 들어오는 POST 요청을 허용할 때만 지정한다. 예: https://www.example.com
-CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
-
-# 앱 앞에 있는 신뢰할 수 있는 프록시(nginx, 로드밸런서 등)의 개수.
-# 0이면 위조 가능한 X-Forwarded-* 헤더를 무시하고 접속 정보를 그대로 사용한다.
-TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT') or 0)
-
-
-# ------------------------------
-# HTTPS (DEBUG가 꺼지면 기본으로 켜진다)
-# ------------------------------
-HTTPS_ENABLED = env_bool('DJANGO_HTTPS', not DEBUG)
-
-SECURE_SSL_REDIRECT = HTTPS_ENABLED
-SESSION_COOKIE_SECURE = HTTPS_ENABLED
-CSRF_COOKIE_SECURE = HTTPS_ENABLED
-
-# 브라우저가 이 시간(초) 동안 HTTPS로만 접속한다. 되돌리기 어려우므로 짧게 시작하고,
-# HTTPS가 안정적으로 동작하는 것을 확인한 뒤 늘린다. 예: 31536000 (1년)
-SECURE_HSTS_SECONDS = int(os.getenv('DJANGO_HSTS_SECONDS') or 3600) if HTTPS_ENABLED else 0
-
-# 하위 도메인 전체와 브라우저 내장 목록에 영향을 주는 HSTS 옵션은 의도적으로 켜지 않는다.
-SILENCED_SYSTEM_CHECKS = ['security.W005', 'security.W021']
-
-# HTTPS를 프록시가 처리하면 원래 요청이 HTTPS였는지 이 헤더로 판단한다.
-# 프록시는 클라이언트가 보낸 X-Forwarded-Proto를 반드시 덮어써야 한다.
-if TRUSTED_PROXY_COUNT > 0:
-    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+ALLOWED_HOSTS = ['127.0.0.1', 'localhost']
 
 
 # Application definition
@@ -128,6 +78,10 @@ WSGI_APPLICATION = 'dreamlens_project.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+import os
+from dotenv import load_dotenv
+load_dotenv()
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -185,10 +139,7 @@ STATICFILES_DIRS = [
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # WhiteNoiseMiddleware 정적 파일 자동 압축 및 캐싱 방식 이용
-STORAGES = {
-    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
-    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
-}
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 
 # Default primary key field type
@@ -198,37 +149,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
 # Get the API key in .env file
+load_dotenv(dotenv_path=BASE_DIR / '.env')
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-
-# ------------------------------
-# AI 호출 제한 (OpenAI 비용 남용 방지)
-# ------------------------------
-AI_DREAM_MAX_LENGTH = 2000   # 꿈 해몽 입력 최대 글자 수
-AI_KEYWORD_MAX_LENGTH = 30   # 꿈 조합기 키워드 1개당 최대 글자 수
-AI_MAX_OUTPUT_TOKENS = 2000  # AI 답변 1회당 최대 토큰 수
-
-# 해몽과 조합기를 합산한 횟수. 비로그인은 IP, 로그인은 계정 기준
-AI_RATE_LIMITS = {
-    'anonymous': {'hour': 10, 'day': 20},
-    'user': {'hour': 20, 'day': 50},
-}
-AI_GLOBAL_DAILY_LIMIT = 500  # 서비스 전체의 하루 최대 횟수
-
-# ------------------------------
-# 로그인 시도 제한 (실패한 시도만 집계)
-# ------------------------------
-LOGIN_LIMIT_WINDOW = 15 * 60    # 집계 시간(초)
-LOGIN_MAX_FAILURES = 5          # 같은 IP에서 한 계정에 대한 최대 실패 횟수
-LOGIN_MAX_FAILURES_PER_IP = 30  # 같은 IP에서 모든 계정을 합친 최대 실패 횟수
-
-# 호출 횟수를 저장하는 캐시. 로컬 메모리는 프로세스마다 따로 집계되므로
-# 워커를 여러 개 띄우는 환경에서는 Redis 같은 공유 캐시로 바꿔야 한다.
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'OPTIONS': {'MAX_ENTRIES': 10000},
-    }
-}
 
 AUTH_USER_MODEL = 'dreamlens_core.User'
 
@@ -247,7 +169,7 @@ AUTHENTICATION_BACKENDS = [
     'social_core.backends.google.GoogleOAuth2',
     'social_core.backends.naver.NaverOAuth2',
     'social_core.backends.kakao.KakaoOAuth2',
-    'dreamlens_core.backends.RateLimitedModelBackend',
+    'django.contrib.auth.backends.ModelBackend',
 ]
 
 MIDDLEWARE += [
@@ -274,7 +196,7 @@ SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET = os.getenv('GOOGLE_CLIENT_SECRET')
 
 SOCIAL_AUTH_KAKAO_KEY = os.getenv('KAKAO_CLIENT_ID')
 
-SOCIAL_AUTH_NAVER_KEY = os.getenv('NAVER_CLIENT_ID')
+SOCIAL_AUTH_NAVER_CLIENT_ID = os.getenv('NAVER_CLIENT_ID')
 SOCIAL_AUTH_NAVER_SECRET = os.getenv('NAVER_CLIENT_SECRET')
 
 

@@ -23,7 +23,9 @@
     <script src="{% static 'js/diary-list.js' %}" defer></script>
 
     <!-- 날짜별 엔트리 JSON 삽입 -->
-    {{ entries_by_day|json_script:"entriesByDayData" }}
+    <script id="entriesByDayData" type="application/json">
+        {{ entries_by_day_json|safe }}
+    </script>
 
     <!-- PK 기반 상세 링크 템플릿 (pk=0 자리만 나중에 replace) -->
     <script>

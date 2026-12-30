@@ -36,10 +36,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     </div>
                 `;
             } else {
-                const list = document.createElement('ul');
-                list.className = 'popup-list';
-
-                entries.forEach(entry => {
+                const listItems = entries.map(entry => {
                     const detailUrl = window.diaryDetailUrlTemplate.replace('0', entry.pk);
 
                     // result가 없을 경우 빈 문자열로 처리
@@ -66,34 +63,30 @@ document.addEventListener('DOMContentLoaded', function () {
                         }
                     }
 
-                    let title = entry.title || '(내용 없음)';
-                    if (title.length > 30) {
-                        title = title.substring(0, 30) + '···';
-                    }
+                    return `
+                        <li>
+                            <a href="${detailUrl}">
+                                <div class="entry-info">
+                                    <div class="entry-header">
+                                        <span class="entry-emotion">${emotionEmoji}</span>
+                                        <span class="entry-type">${entry.dream_type || '꿈'}</span>
+                                    </div>
+                                    <div class="entry-content">${shortResult}</div>
+                                    <div class="entry-preview">
+                                        ${entry.title   
+                                            ? (entry.title.length > 30 
+                                                ? entry.title.substring(0, 30) + '···' 
+                                                : entry.title)
+                                            : '(내용 없음)'}
+                                    </div>
 
-                    // 사용자가 입력한 값은 HTML로 해석되지 않도록 textContent로만 넣는다.
-                    const item = document.createElement('li');
-                    item.innerHTML = `
-                        <a>
-                            <div class="entry-info">
-                                <div class="entry-header">
-                                    <span class="entry-emotion"></span>
-                                    <span class="entry-type"></span>
                                 </div>
-                                <div class="entry-content"></div>
-                                <div class="entry-preview"></div>
-                            </div>
-                        </a>
+                            </a>
+                        </li>
                     `;
-                    item.querySelector('a').href = detailUrl;
-                    item.querySelector('.entry-emotion').textContent = emotionEmoji;
-                    item.querySelector('.entry-type').textContent = entry.dream_type || '꿈';
-                    item.querySelector('.entry-content').textContent = shortResult;
-                    item.querySelector('.entry-preview').textContent = title;
-                    list.appendChild(item);
-                });
+                }).join('');
 
-                popupText.replaceChildren(list);
+                popupText.innerHTML = `<ul class="popup-list">${listItems}</ul>`;
             }
 
             // 팝업 표시
